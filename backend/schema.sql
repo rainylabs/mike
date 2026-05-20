@@ -1,9 +1,27 @@
--- Mike Supabase schema
--- Based on supabase-migration.sql plus the later backend/migrations/*.sql files.
--- Use this for a fresh Supabase database. Existing deployments should continue
--- to apply the incremental migration files instead.
+-- Mike Postgres schema (rainylabs fork)
+-- Adapted from the upstream Supabase schema for plain Postgres + Auth0.
+-- Use this for a fresh database (Heroku Postgres, RDS, local dev, etc.).
 
 create extension if not exists "pgcrypto";
+
+-- ---------------------------------------------------------------------------
+-- Users (Auth0-backed)
+-- ---------------------------------------------------------------------------
+-- In the upstream Supabase schema, users live in `auth.users` and a trigger
+-- materialises a profile row. We replace both with an app-managed `users`
+-- table keyed by Auth0 `sub`. The backend upserts a row on first authenticated
+-- request and exposes its `id` as the internal user identifier.
+
+create table if not exists public.users (
+  id uuid primary key default gen_random_uuid(),
+  auth0_sub text not null unique,
+  email text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_users_email
+  on public.users(email);
 
 -- ---------------------------------------------------------------------------
 -- User profiles
@@ -11,7 +29,7 @@ create extension if not exists "pgcrypto";
 
 create table if not exists public.user_profiles (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null unique references auth.users(id) on delete cascade,
+  user_id uuid not null unique references public.users(id) on delete cascade,
   display_name text,
   organisation text,
   tier text not null default 'Free',
@@ -25,31 +43,9 @@ create table if not exists public.user_profiles (
 create index if not exists idx_user_profiles_user
   on public.user_profiles(user_id);
 
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  insert into public.user_profiles (user_id)
-  values (new.id)
-  on conflict (user_id) do nothing;
-  return new;
-exception when others then
-  -- Never block signup if the profile insert fails.
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
-
 create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   provider text not null check (provider in ('claude', 'gemini', 'openai')),
   encrypted_key text not null,
   iv text not null,
@@ -65,6 +61,8 @@ create index if not exists idx_user_api_keys_user
 -- ---------------------------------------------------------------------------
 -- Projects and documents
 -- ---------------------------------------------------------------------------
+-- `user_id` is stored as `text` to match the upstream shape. Application code
+-- writes the internal `users.id` (UUID) cast to text into these columns.
 
 create table if not exists public.projects (
   id uuid primary key default gen_random_uuid(),
@@ -340,29 +338,3 @@ create table if not exists public.tabular_review_chat_messages (
 
 create index if not exists tabular_review_chat_messages_chat_idx
   on public.tabular_review_chat_messages(chat_id, created_at);
-
--- ---------------------------------------------------------------------------
--- Direct client grant hardening
--- ---------------------------------------------------------------------------
---
--- The frontend uses Supabase directly only for authentication. Application
--- data access goes through the backend API with the service role after the
--- backend verifies the user's JWT. Do not grant the browser anon/authenticated
--- roles direct table privileges for backend-owned data.
-
-revoke all on public.user_profiles from anon, authenticated;
-revoke all on public.projects from anon, authenticated;
-revoke all on public.project_subfolders from anon, authenticated;
-revoke all on public.documents from anon, authenticated;
-revoke all on public.document_versions from anon, authenticated;
-revoke all on public.document_edits from anon, authenticated;
-revoke all on public.workflows from anon, authenticated;
-revoke all on public.hidden_workflows from anon, authenticated;
-revoke all on public.workflow_shares from anon, authenticated;
-revoke all on public.chats from anon, authenticated;
-revoke all on public.chat_messages from anon, authenticated;
-revoke all on public.tabular_reviews from anon, authenticated;
-revoke all on public.tabular_cells from anon, authenticated;
-revoke all on public.tabular_review_chats from anon, authenticated;
-revoke all on public.tabular_review_chat_messages from anon, authenticated;
-revoke all on public.user_api_keys from anon, authenticated;

@@ -1,37 +1,70 @@
 import { Request, Response, NextFunction } from "express";
-import { createClient } from "@supabase/supabase-js";
+import { auth as oauthJwt } from "express-oauth2-jwt-bearer";
+import { sql } from "drizzle-orm";
+import { getDb } from "../db/client";
+import { users } from "../db/schema";
+
+const audience = process.env.AUTH0_AUDIENCE;
+const domain = process.env.AUTH0_DOMAIN;
+
+const jwtCheck = audience && domain
+  ? oauthJwt({
+      audience,
+      issuerBaseURL: `https://${domain}/`,
+      tokenSigningAlg: "RS256",
+    })
+  : null;
 
 export async function requireAuth(
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const auth = req.headers.authorization ?? "";
-  if (!auth.startsWith("Bearer ")) {
-    res.status(401).json({ detail: "Missing or invalid Authorization header" });
-    return;
-  }
-  const token = auth.slice(7).trim();
-
-  const supabaseUrl = process.env.SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SECRET_KEY ?? "";
-
-  if (!supabaseUrl || !serviceKey) {
+  if (!jwtCheck) {
     res.status(500).json({ detail: "Server auth is not configured" });
     return;
   }
-
-  const admin = createClient(supabaseUrl, serviceKey, {
-    auth: { persistSession: false },
-  });
-  const { data } = await admin.auth.getUser(token);
-  if (!data.user) {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      jwtCheck(req, res, (err) => (err ? reject(err) : resolve()));
+    });
+  } catch {
     res.status(401).json({ detail: "Invalid or expired token" });
     return;
   }
 
-  res.locals.userId = data.user.id;
-  res.locals.userEmail = data.user.email?.toLowerCase() ?? "";
-  res.locals.token = token;
+  const payload = req.auth?.payload;
+  const sub = typeof payload?.sub === "string" ? payload.sub : "";
+  if (!sub) {
+    res.status(401).json({ detail: "Token missing sub claim" });
+    return;
+  }
+  const email = typeof payload?.email === "string"
+    ? (payload.email as string).toLowerCase()
+    : "";
+
+  const internal = await upsertUser(sub, email);
+  res.locals.userId = internal.id;
+  res.locals.userEmail = internal.email ?? email;
+  res.locals.auth0Sub = sub;
   next();
+}
+
+async function upsertUser(
+  auth0Sub: string,
+  email: string,
+): Promise<{ id: string; email: string | null }> {
+  const db = getDb();
+  const result = await db
+    .insert(users)
+    .values({ auth0Sub, email: email || null })
+    .onConflictDoUpdate({
+      target: users.auth0Sub,
+      set: {
+        email: sql`coalesce(excluded.email, ${users.email})`,
+        updatedAt: sql`now()`,
+      },
+    })
+    .returning({ id: users.id, email: users.email });
+  return result[0]!;
 }

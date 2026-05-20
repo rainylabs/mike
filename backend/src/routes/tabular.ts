@@ -588,8 +588,8 @@ tabularRouter.patch("/:reviewId", requireAuth, async (req, res) => {
         } else {
             // No document change — derive from existing cells
             documentIds = [
-                ...new Set(
-                    (existingCells ?? []).map((cell) => cell.document_id),
+                ...new Set<string>(
+                    (existingCells ?? []).map((cell) => cell.document_id as string),
                 ),
             ];
         }
@@ -855,13 +855,13 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
     for (const cell of cells ?? [])
         cellMap.set(`${cell.document_id}:${cell.column_index}`, cell);
 
-    const docIds = [...new Set((cells ?? []).map((c) => c.document_id))];
+    const docIds = [...new Set<string>((cells ?? []).map((c) => c.document_id as string))];
     const allowedDocIds = new Set(
         await filterAccessibleDocumentIds(docIds, userId, userEmail, db),
     );
     let docs: Record<string, unknown>[] = [];
     if (docIds.length > 0) {
-        const filteredIds = docIds.filter((id) => allowedDocIds.has(id));
+        const filteredIds = docIds.filter((id: string) => allowedDocIds.has(id));
         const { data } =
             filteredIds.length > 0
                 ? await db

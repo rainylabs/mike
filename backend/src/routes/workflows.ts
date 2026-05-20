@@ -152,7 +152,11 @@ workflowsRouter.get("/", requireAuth, asyncRoute(async (req, res) => {
     const { data: wfs } = await sharedQuery;
 
     if (wfs && wfs.length > 0) {
-      const sharerIds = [...new Set(shares.map((s) => s.shared_by_user_id).filter(Boolean))];
+      const sharerIds = [
+        ...new Set<string>(
+          shares.map((s) => s.shared_by_user_id as string).filter(Boolean),
+        ),
+      ];
       const sharerNames = await loadSharerNames(db, sharerIds);
 
       sharedWorkflows = wfs.map((wf) => {

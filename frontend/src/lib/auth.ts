@@ -1,56 +1,22 @@
-import { NextRequest } from 'next/server';
+import { NextRequest } from "next/server";
+import { auth0 } from "@/lib/auth0";
 
 /**
- * Extract and validate user from Supabase JWT token
- * Returns user info if valid, null if invalid or missing
- * 
- * @param request NextRequest with Authorization header
- * @returns User object with email and id, or null
+ * Resolve the current Auth0 user for a Next.js API route request.
+ * Returns null if the session is missing or invalid.
  */
-export async function getUserFromRequest(request: NextRequest): Promise<{
-  email: string;
-  id: string;
-} | null> {
+export async function getUserFromRequest(
+  _request: NextRequest,
+): Promise<{ email: string; id: string } | null> {
   try {
-    const authHeader = request.headers.get('Authorization');
-    
-    if (!authHeader?.startsWith('Bearer ')) {
-      return null;
-    }
-
-    const token = authHeader.substring(7);
-    
-    if (!token) {
-      return null;
-    }
-    
-    // Validate with Supabase
-    const { createClient } = await import('@supabase/supabase-js');
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY!
-    );
-
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    
-    if (error || !user) {
-      console.warn('[Auth] Invalid or expired token:', error?.message);
-      return null;
-    }
-
-    if (!user.email) {
-      console.warn('[Auth] User has no email');
-      return null;
-    }
-
-    console.log(`[Auth] User authenticated: ${user.email}`);
-    return {
-      email: user.email,
-      id: user.id
-    };
+    const session = await auth0.getSession();
+    if (!session) return null;
+    const email = session.user.email ?? "";
+    const id = session.user.sub ?? "";
+    if (!email || !id) return null;
+    return { email, id };
   } catch (error) {
-    console.error('[Auth] Error validating token:', error);
+    console.error("[Auth] Error resolving session:", error);
     return null;
   }
 }
-
